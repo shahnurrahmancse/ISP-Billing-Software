@@ -1,0 +1,778 @@
+<?php
+session_start();
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: admin_login.php");
+    exit();
+}
+
+$adminId = (int) $_SESSION['admin_id'];
+$servername = "localhost";
+$username = "root";
+$password = "";
+$dbname = "testdb";
+$conn = new mysqli($servername, $username, $password, $dbname);
+if ($conn->connect_error) {
+    die("Connection failed: " . $conn->connect_error);
+}
+
+function h(?string $value): string
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+
+$admin = [
+    'admin_name' => 'Administrator',
+    'email' => '',
+    'admin_category' => 'Not Set',
+];
+
+$sql = "SELECT admin_name, email, admin_category FROM admins WHERE admin_id = ?";
+$stmt = $conn->prepare($sql);
+$stmt->bind_param("i", $adminId);
+$stmt->execute();
+$result = $stmt->get_result();
+if ($result && $result->num_rows > 0) {
+    $admin = $result->fetch_assoc();
+}
+$stmt->close();
+
+$notifSql = "
+    SELECT n.id, u.fullname, n.message
+    FROM notifications n
+    JOIN users u ON n.user_id = u.userid
+    WHERE n.is_read = 0
+    ORDER BY n.created_at DESC
+";
+$notifResult = $conn->query($notifSql);
+$notifications = [];
+while ($notifResult && $row = $notifResult->fetch_assoc()) {
+    $notifications[] = $row;
+}
+$pendingCount = count($notifications);
+
+$conn->query("
+    CREATE TABLE IF NOT EXISTS expenses (
+        expense_id INT AUTO_INCREMENT PRIMARY KEY,
+        quantity INT NOT NULL,
+        product_name VARCHAR(255) NOT NULL,
+        price DECIMAL(12,2) NOT NULL,
+        shop_name VARCHAR(255) NOT NULL,
+        expense_date DATE NOT NULL,
+        status VARCHAR(50) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+");
+
+$monthNumber = (int) date("m");
+$currentYear = (int) date("Y");
+$currentMonth = date("F");
+
+$costingTotal = 0.0;
+$costingStmt = $conn->prepare("SELECT SUM(price * quantity) AS total_costing FROM expenses WHERE MONTH(expense_date) = ? AND YEAR(expense_date) = ?");
+$costingStmt->bind_param("ii", $monthNumber, $currentYear);
+$costingStmt->execute();
+$costingRow = $costingStmt->get_result()->fetch_assoc();
+$costingTotal = (float) ($costingRow['total_costing'] ?? 0);
+$costingStmt->close();
+
+$expenseCount = 0;
+$countResult = $conn->query("SELECT COUNT(*) AS total_expenses FROM expenses");
+if ($countResult && ($countRow = $countResult->fetch_assoc())) {
+    $expenseCount = (int) ($countRow['total_expenses'] ?? 0);
+}
+
+$formData = [
+    'product_name' => '',
+    'quantity' => '',
+    'price' => '',
+    'shop_name' => '',
+    'expense_date' => date("Y-m-d"),
+    'status' => 'Pending',
+];
+
+$message = '';
+$messageType = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    foreach ($formData as $key => $value) {
+        $formData[$key] = trim((string) ($_POST[$key] ?? ''));
+    }
+
+    $productName = $formData['product_name'];
+    $quantity = (int) $formData['quantity'];
+    $price = (float) $formData['price'];
+    $shopName = $formData['shop_name'];
+    $expenseDate = $formData['expense_date'];
+    $status = $formData['status'];
+
+    if ($productName === '' || $formData['quantity'] === '' || $formData['price'] === '' || $shopName === '' || $expenseDate === '' || $status === '') {
+        $message = 'All fields are required.';
+        $messageType = 'error';
+    } elseif ($quantity < 1 || $price < 0) {
+        $message = 'Quantity must be at least 1 and price cannot be negative.';
+        $messageType = 'error';
+    } else {
+        $insertStmt = $conn->prepare("INSERT INTO expenses (quantity, product_name, price, shop_name, expense_date, status) VALUES (?, ?, ?, ?, ?, ?)");
+        $insertStmt->bind_param("isdsss", $quantity, $productName, $price, $shopName, $expenseDate, $status);
+
+        if ($insertStmt->execute()) {
+            $message = 'Costing added successfully.';
+            $messageType = 'success';
+            $expenseCount++;
+            $costingTotal += ($quantity * $price);
+            $formData = [
+                'product_name' => '',
+                'quantity' => '',
+                'price' => '',
+                'shop_name' => '',
+                'expense_date' => date("Y-m-d"),
+                'status' => 'Pending',
+            ];
+        } else {
+            $message = 'Failed to add costing: ' . $insertStmt->error;
+            $messageType = 'error';
+        }
+
+        $insertStmt->close();
+    }
+}
+
+$conn->close();
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="shortcut icon" href="logo.png" type="image/x-icon">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Add Costing</title>
+<style>
+:root {
+  --bg: #eef4ff;
+  --surface: rgba(255, 255, 255, 0.96);
+  --surface-soft: #f7faff;
+  --primary: #163b65;
+  --primary-strong: #0e2b4a;
+  --accent-soft: #eaf8ef;
+  --danger-soft: #ffe8eb;
+  --text: #172133;
+  --muted: #64748b;
+  --border: rgba(22, 59, 101, 0.10);
+  --shadow: 0 20px 50px rgba(17, 37, 63, 0.12);
+  --radius-lg: 24px;
+  --radius-md: 18px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  color: var(--text);
+  background:
+    radial-gradient(circle at top left, rgba(22, 59, 101, 0.18), transparent 26%),
+    linear-gradient(180deg, #f7faff 0%, var(--bg) 100%);
+}
+
+.navbar {
+  color: white;
+  padding: 16px 28px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: linear-gradient(135deg, #0e2b4a, #163b65);
+  box-shadow: 0 12px 30px rgba(14, 43, 74, 0.18);
+}
+
+.nav-left,
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+}
+
+.drawer-btn,
+.notification-toggle,
+.drawer-close {
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  font-size: 20px;
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.drawer-close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  font-size: 24px;
+}
+
+.drawer-btn:hover,
+.notification-toggle:hover,
+.drawer-close:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.app-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 0;
+  overflow-x: hidden;
+  background: linear-gradient(180deg, #102b49 0%, #1b4978 100%);
+  box-shadow: 16px 0 40px rgba(16, 43, 73, 0.25);
+  transition: width 0.25s ease;
+  z-index: 200;
+  padding-top: 74px;
+}
+
+.app-drawer a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 24px;
+  color: rgba(255, 255, 255, 0.92);
+  text-decoration: none;
+  font-size: 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background 0.2s ease, padding-left 0.2s ease;
+}
+
+.app-drawer a:hover,
+.app-drawer a.active {
+  background: rgba(255, 255, 255, 0.10);
+  padding-left: 30px;
+}
+
+.drawer-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.drawer-label { flex: 1; }
+
+.notification { position: relative; }
+
+.badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #ff5e6c;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dropdown {
+  position: absolute;
+  top: 54px;
+  right: 0;
+  width: min(340px, 90vw);
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid rgba(22, 59, 101, 0.12);
+  box-shadow: 0 18px 36px rgba(17, 37, 63, 0.16);
+  display: none;
+}
+
+.dropdown.show { display: block; }
+
+.dropdown-header {
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--primary-strong);
+}
+
+.dropdown a,
+.dropdown .empty {
+  display: block;
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.dropdown a:hover { background: var(--surface-soft); }
+
+.profile-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.logout-btn {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #ff6b5b;
+  color: #fff;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.page {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 28px 20px 40px;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 0.9fr);
+  gap: 22px;
+  margin-bottom: 22px;
+}
+
+.hero-card,
+.summary-card,
+.form-shell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.hero-card {
+  padding: 28px;
+  color: #fff;
+  background: linear-gradient(135deg, rgba(22,59,101,0.98), rgba(30,88,144,0.92));
+}
+
+.eyebrow {
+  display: inline-block;
+  background: rgba(255,255,255,0.14);
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.hero-card h1 {
+  margin: 0 0 10px;
+  font-size: 32px;
+  line-height: 1.2;
+}
+
+.hero-card p {
+  margin: 0;
+  color: rgba(255,255,255,0.86);
+  line-height: 1.7;
+  max-width: 640px;
+}
+
+.hero-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+
+.hero-pill {
+  background: rgba(255,255,255,0.14);
+  border-radius: 14px;
+  padding: 10px 14px;
+  min-width: 140px;
+}
+
+.hero-pill span {
+  display: block;
+  font-size: 12px;
+  opacity: 0.78;
+  margin-bottom: 3px;
+}
+
+.hero-pill strong { font-size: 15px; }
+
+.summary-card {
+  padding: 24px;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.summary-card h2 {
+  margin: 0;
+  font-size: 20px;
+  color: var(--primary-strong);
+}
+
+.summary-item {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.summary-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.summary-value {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--primary-strong);
+}
+
+.summary-note {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.form-shell { padding: 26px; }
+
+.form-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.form-header h2 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.form-copy {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.top-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-primary,
+.btn-secondary {
+  border: 0;
+  border-radius: 999px;
+  padding: 11px 16px;
+  font-weight: 700;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #2e86de, #1b5fa7);
+  color: #fff;
+}
+
+.btn-secondary {
+  background: #eef4ff;
+  color: var(--primary);
+}
+
+.alert {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-weight: 600;
+}
+
+.alert.success {
+  background: var(--accent-soft);
+  color: #17643b;
+  border: 1px solid rgba(40, 167, 69, 0.18);
+}
+
+.alert.error {
+  background: var(--danger-soft);
+  color: #8f2432;
+  border: 1px solid rgba(220, 53, 69, 0.16);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 18px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field.full { grid-column: 1 / -1; }
+
+.field label {
+  font-weight: 700;
+  color: var(--primary-strong);
+}
+
+input,
+select {
+  width: 100%;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid #d4deeb;
+  background: #fff;
+  font: inherit;
+  color: var(--text);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+input:focus,
+select:focus {
+  outline: none;
+  border-color: #4f7db0;
+  box-shadow: 0 0 0 4px rgba(79, 125, 176, 0.14);
+}
+
+.helper {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+
+@media (max-width: 960px) {
+  .hero { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 720px) {
+  .navbar {
+    padding: 14px 16px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .nav-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .title { font-size: 18px; }
+  .profile-chip { display: none; }
+  .page { padding: 18px 14px 30px; }
+  .hero-card, .summary-card, .form-shell { padding: 20px; }
+  .hero-card h1 { font-size: 26px; }
+  .actions { flex-direction: column; }
+}
+</style>
+</head>
+<body>
+
+<?php include __DIR__ . '/Adminappdrawer.php'; ?>
+
+<div class="navbar">
+  <div class="nav-left">
+    <button type="button" class="drawer-btn" onclick="openDrawer()">&#9776;</button>
+    <div class="title">Add Costing</div>
+  </div>
+
+  <div class="nav-right">
+    <div class="notification">
+      <button type="button" class="notification-toggle" onclick="toggleDropdown()">&#128276;</button>
+      <?php if ($pendingCount > 0): ?>
+        <span class="badge"><?= $pendingCount ?></span>
+      <?php endif; ?>
+
+      <div class="dropdown" id="notifDropdown">
+        <div class="dropdown-header">Pending Notifications</div>
+        <?php if ($pendingCount > 0): ?>
+          <?php foreach ($notifications as $row): ?>
+            <a href="#"><?= h($row['fullname']) ?> - <?= h($row['message']) ?></a>
+          <?php endforeach; ?>
+        <?php else: ?>
+          <div class="empty">No new notifications</div>
+        <?php endif; ?>
+      </div>
+    </div>
+
+    <div class="profile-chip">
+      <span>Admin</span>
+      <strong><?= h($admin['admin_name']) ?></strong>
+    </div>
+
+    <form action="admin_logout.php" method="POST">
+      <button type="submit" class="logout-btn">Logout</button>
+    </form>
+  </div>
+</div>
+
+<main class="page">
+  <section class="hero">
+    <div class="hero-card">
+      <span class="eyebrow">Expense Entry</span>
+      <h1>Add a New Costing Record</h1>
+      <p>Record product purchase details, amount, date, and payment status from a cleaner costing form that matches the rest of your finance pages.</p>
+      <div class="hero-meta">
+        <div class="hero-pill">
+          <span>Current Month</span>
+          <strong><?= h($currentMonth . ' ' . $currentYear) ?></strong>
+        </div>
+        <div class="hero-pill">
+          <span>Admin Category</span>
+          <strong><?= h($admin['admin_category'] ?: 'Not Set') ?></strong>
+        </div>
+      </div>
+    </div>
+
+    <div class="summary-card">
+      <h2>Quick Summary</h2>
+
+      <div class="summary-item">
+        <span class="summary-label">Total Entries</span>
+        <div class="summary-value"><?= $expenseCount ?></div>
+        <div class="summary-note">All costing entries currently saved in the expenses table.</div>
+      </div>
+
+      <div class="summary-item">
+        <span class="summary-label"><?= h($currentMonth) ?> Costing</span>
+        <div class="summary-value"><?= number_format($costingTotal, 2) ?></div>
+        <div class="summary-note">Live monthly expense total based on quantity and unit price.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-shell">
+    <div class="form-header">
+      <div>
+        <h2>Costing Details</h2>
+        <p class="form-copy">Fill in the expense information below. This will create a new entry in the costing table immediately.</p>
+      </div>
+
+      <div class="top-actions">
+        <a href="financial_management.php" class="btn-secondary">Finance Panel</a>
+        <a href="expenses_list.php" class="btn-primary">Costing List</a>
+      </div>
+    </div>
+
+    <?php if ($message !== ''): ?>
+      <div class="alert <?= $messageType === 'success' ? 'success' : 'error' ?>"><?= h($message) ?></div>
+    <?php endif; ?>
+
+    <form method="POST">
+      <div class="form-grid">
+        <div class="field">
+          <label for="product_name">Product Name</label>
+          <input type="text" id="product_name" name="product_name" value="<?= h($formData['product_name']) ?>" required>
+        </div>
+
+        <div class="field">
+          <label for="quantity">Quantity</label>
+          <input type="number" id="quantity" name="quantity" min="1" value="<?= h($formData['quantity']) ?>" required>
+        </div>
+
+        <div class="field">
+          <label for="price">Price (BDT)</label>
+          <input type="number" id="price" name="price" min="0" step="0.01" value="<?= h($formData['price']) ?>" required>
+        </div>
+
+        <div class="field">
+          <label for="shop_name">Shop Name</label>
+          <input type="text" id="shop_name" name="shop_name" value="<?= h($formData['shop_name']) ?>" required>
+        </div>
+
+        <div class="field">
+          <label for="expense_date">Date</label>
+          <input type="date" id="expense_date" name="expense_date" value="<?= h($formData['expense_date']) ?>" required>
+        </div>
+
+        <div class="field">
+          <label for="status">Status</label>
+          <select id="status" name="status" required>
+            <option value="Paid" <?= $formData['status'] === 'Paid' ? 'selected' : '' ?>>Paid</option>
+            <option value="Pending" <?= $formData['status'] === 'Pending' ? 'selected' : '' ?>>Pending</option>
+          </select>
+          <div class="helper">Use `Pending` if payment is not completed yet and update it later from the list page.</div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="submit" class="btn-primary">Add Costing</button>
+        <a href="expenses_list.php" class="btn-secondary">View Costing List</a>
+      </div>
+    </form>
+  </section>
+</main>
+
+<script>
+function openDrawer() {
+  document.getElementById("appDrawer").style.width = "280px";
+}
+
+function closeDrawer() {
+  document.getElementById("appDrawer").style.width = "0";
+}
+
+function toggleDropdown() {
+  document.getElementById("notifDropdown").classList.toggle("show");
+}
+
+window.addEventListener("click", function (event) {
+  if (!event.target.closest(".notification")) {
+    const dropdown = document.getElementById("notifDropdown");
+    if (dropdown && dropdown.classList.contains("show")) {
+      dropdown.classList.remove("show");
+    }
+  }
+});
+</script>
+
+</body>
+</html>

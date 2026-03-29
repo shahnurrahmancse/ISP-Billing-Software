@@ -1,0 +1,40 @@
+Web Design and Development
+ডাটাবেজ এর নাম testdb
+
+table গুলোর নাম 
+users,payments,package,notifications,admins
+
+
+Users Table Column গুলো হলো 
+userid , username, userpassword, fullname ,onu_serial ,nid_number ,date_of_birth ,location, phone_number, connection_date , billing_date, package_name, created_at, package_id,olt_id,pon_id,status 
+
+payments Table Column গুলো হলো
+payment_id, user_id, payment_date, payment_method, payment_month, transaction_id, payment_note, admin_status, payment_year, amount
+
+
+package Table Column গুলো হলো	
+package_id, package_name, int_limit, fna_limit, ggc_limit, cdn_limit, bdix_limit, package_price, package_validation
+
+
+notifications Table Column গুলো হলো
+id, user_id, message, status, created_at, is_read
+
+admins Table Column গুলো হলো
+admin_id, admin_name, email, phone, address, admin_category, created_at, admin_username, admin_password
+
+online_users Table Column গুলো হলো
+id ,user_id,login_time,last_active,session_id,ip_address,device_info
+
+expenses Table Column গুলো হলো
+expense_id,quantity,product_name,price,shop_name,company_name,expense_date,status,created_at
+
+categories Table Column গুলো হলো
+id,category_name,created_at
+
+olt_table Table Column গুলো হলো
+ olt_id,olt_name,status,created_at 
+
+pon_no Table Column গুলো হলো
+ pon_id,olt_id,pon_no ,status,created_at 
+
+এটা আমার ডাটাবেজ বানানো আসে আমি এখন আমার ফাইল গুলা আপনাকে দেবো আপনি সেগুলাতে কাজ করে দিবেন 
